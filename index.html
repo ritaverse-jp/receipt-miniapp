@@ -104,6 +104,13 @@
   .spinner { width: 44px; height: 44px; border: 4px solid rgba(255,255,255,.3); border-top-color: #fff;
     border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  .ai-filled { background: #fff8db !important; border-color: #f0c36d !important; }
+  .scan-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .scan-row .btn { flex: 1; }
+  .scan-status { font-size: 13px; color: var(--sub); line-height: 1.5; margin-top: 8px; }
+  .scan-status.warn { color: #8a5a00; background: #fff8db; padding: 8px 10px; border-radius: 8px; }
+  .mini-spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #ccc; border-top-color: var(--accent);
+    border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -139,7 +146,11 @@
           </label>
         </div>
         <div class="thumbs" id="thumbs"></div>
-        <div class="hint">長いレシートは何枚かに分けて撮れます。全部まとめて1つのPDFになります。</div>
+        <div class="scan-row" id="scanRow" hidden>
+          <button type="button" class="btn" id="scan">🤖 AIで読み取る</button>
+        </div>
+        <div class="scan-status" id="scanStatus" hidden></div>
+        <div class="hint">撮影するとAIが自動で読み取り、<span style="background:#fff8db;padding:0 4px">黄色の欄</span>に入れます。必ず確認してから登録してください。長いレシートは何枚かに分けて撮れます（1つのPDFになります）。</div>
       </div>
 
       <div class="card">
@@ -179,6 +190,8 @@
         </div>
         <label for="memo">摘要（購入品・目的）</label>
         <input type="text" id="memo" placeholder="例：養生テープ・コンパネ">
+        <label for="invoiceNo">インボイス登録番号</label>
+        <input type="text" id="invoiceNo" placeholder="T + 13桁（領収書に記載があれば）" autocapitalize="characters">
       </div>
     </form>
 
@@ -223,7 +236,8 @@ const JPEG_QUALITY = 0.8;
 const KEEP_KEYS = ['person', 'site', 'payMethod', 'taxType']; // 連続登録で保持する項目
 
 const $ = id => document.getElementById(id);
-const state = { photos: [], person: '', masters: null };
+const state = { photos: [], person: '', masters: null, aiUsed: false, scanning: false };
+const AI_FIELDS = ['date', 'amount', 'vendor', 'account', 'taxType', 'memo', 'invoiceNo'];
 
 // ─── 起動 ───
 (async function main() {
@@ -341,7 +355,61 @@ $('amount').addEventListener('input', e => {
   } catch (err) {
     showMsg('err', '写真を読み込めませんでした: ' + esc(err.message));
   } finally { overlay(false); }
+  // 最初の撮影では自動で読み取る（2枚目以降の追加はボタンで読み直す）
+  if (!state.aiUsed && state.photos.length) runScan();
 }));
+
+// ─── AI 読み取り ───
+$('scan').addEventListener('click', () => runScan());
+
+async function runScan() {
+  if (state.scanning || !state.photos.length) return;
+  state.scanning = true;
+  $('scan').disabled = true;
+  const st = $('scanStatus');
+  st.hidden = false;
+  st.className = 'scan-status';
+  st.innerHTML = '<span class="mini-spinner"></span>AIが読み取っています…（10〜20秒ほど）';
+  try {
+    const { result: r } = await api('scan', { images: state.photos.map(p => p.dataUrl) });
+    const filled = [];
+    const set = (id, v) => {
+      if (v == null || v === '') return;
+      const el = $(id);
+      if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === v)) return;
+      el.value = v;
+      el.classList.add('ai-filled');
+      filled.push(id);
+    };
+    set('date', r.date);
+    set('amount', r.amount != null ? Number(r.amount).toLocaleString('ja-JP') : null);
+    set('vendor', r.vendor);
+    set('account', r.account);
+    set('taxType', r.taxType);
+    set('memo', r.memo);
+    set('invoiceNo', r.invoiceNo);
+    state.aiUsed = true;
+    if (!filled.length) {
+      st.className = 'scan-status warn';
+      st.textContent = '読み取れた項目がありませんでした。手入力してください。';
+    } else {
+      st.className = r.notes ? 'scan-status warn' : 'scan-status';
+      st.innerHTML = `✓ 読み取りました。黄色の欄を確認してください。` + (r.notes ? `<br>⚠ ${esc(r.notes)}` : '');
+    }
+  } catch (e) {
+    st.className = 'scan-status warn';
+    st.textContent = e.message || 'AI読み取りに失敗しました。手入力してください。';
+  } finally {
+    state.scanning = false;
+    $('scan').disabled = false;
+  }
+}
+
+// 手で直した欄は黄色を外す
+AI_FIELDS.forEach(id => {
+  $(id).addEventListener('input', () => $(id).classList.remove('ai-filled'));
+  $(id).addEventListener('change', () => $(id).classList.remove('ai-filled'));
+});
 
 /** 画像を縮小して JPEG の dataURL と縦横サイズを返す（向きはブラウザが EXIF に従って補正） */
 function shrink(file) {
@@ -368,6 +436,8 @@ function renderThumbs() {
   $('thumbs').innerHTML = state.photos.map((p, i) => `
     <div class="thumb"><img src="${p.dataUrl}"><span class="n">${i + 1}</span>
       <button type="button" data-del="${i}" aria-label="削除">×</button></div>`).join('');
+  $('scanRow').hidden = !state.photos.length;
+  if (!state.photos.length) $('scanStatus').hidden = true;
 }
 $('thumbs').addEventListener('click', e => {
   const i = e.target.dataset.del;
@@ -404,7 +474,14 @@ $('submit').addEventListener('click', async () => {
     taxType: $('taxType').value,
     payMethod: $('payMethod').value,
     memo: $('memo').value.trim(),
+    invoiceNo: $('invoiceNo').value.replace(/[^T0-9]/gi, '').toUpperCase(),
+    aiUsed: state.aiUsed,
   };
+  if (data.invoiceNo && !/^T\d{13}$/.test(data.invoiceNo)) {
+    showMsg('err', 'インボイス登録番号は「T + 13桁の数字」で入力してください（分からなければ空欄で大丈夫です）');
+    window.scrollTo(0, 0);
+    return;
+  }
   const missing = [];
   if (!data.person) missing.push('担当者');
   if (!state.photos.length) missing.push('領収書の写真');
@@ -443,9 +520,12 @@ function showDone(r) {
 // 続けて登録：担当者・現場・支払方法・税率区分・利用日は残し、それ以外を空にする
 $('again').addEventListener('click', () => {
   state.photos = [];
+  state.aiUsed = false;
   renderThumbs();
-  ['amount', 'vendor', 'memo'].forEach(id => $(id).value = '');
+  ['amount', 'vendor', 'memo', 'invoiceNo'].forEach(id => $(id).value = '');
   $('account').value = '';
+  AI_FIELDS.forEach(id => $(id).classList.remove('ai-filled'));
+  $('scanStatus').hidden = true;
   $('done').hidden = true;
   $('form').hidden = false;
   $('submitBar').hidden = false;

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>検証: 写真の解像度</title>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 0; padding: 16px; background: #f5f6f8; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p.lead { font-size: 13px; color: #555; margin: 0 0 16px; }
+  .btns { display: grid; gap: 10px; margin-bottom: 16px; }
+  label.btn { display: block; text-align: center; padding: 14px; border-radius: 10px; background: #06c755; color: #fff; font-weight: bold; }
+  label.btn.alt { background: #fff; color: #06c755; border: 2px solid #06c755; }
+  input[type=file] { display: none; }
+  .card { background: #fff; border-radius: 10px; padding: 12px; margin-bottom: 10px; font-size: 13px; line-height: 1.6; }
+  .ok { color: #0a7d3b; font-weight: bold; }
+  .ng { color: #c62828; font-weight: bold; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #fff; border-radius: 10px; padding: 12px; font-size: 11px; }
+  button { width: 100%; padding: 12px; border-radius: 10px; border: none; background: #333; color: #fff; font-size: 15px; }
+</style>
+</head>
+<body>
+<h1>検証③ 写真の解像度</h1>
+<p class="lead">LINE の中で撮った写真が縮小されずに取れるかを確かめます。「カメラで撮る」「アルバムから選ぶ」の両方を試して、最後に「結果をコピー」で送ってください。</p>
+
+<div class="btns">
+  <label class="btn">📷 カメラで撮る<input id="cam" type="file" accept="image/*" capture="environment"></label>
+  <label class="btn alt">🖼 アルバムから選ぶ<input id="lib" type="file" accept="image/*" multiple></label>
+</div>
+
+<div id="out"></div>
+<button id="copy">結果をコピー</button>
+<pre id="log"></pre>
+
+<script>
+// 電帳法のスキャナ保存の目安: A4 で 200dpi 相当 ≒ 387 万画素
+const MP_REQUIRED = 3.87;
+const results = [];
+const env = {
+  ua: navigator.userAgent,
+  inLine: /Line\//i.test(navigator.userAgent),
+  dpr: window.devicePixelRatio,
+  at: new Date().toISOString(),
+};
+
+async function decode(file) {
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    return { w: bmp.width, h: bmp.height, bmp, via: 'createImageBitmap' };
+  } catch (e) {
+    const url = URL.createObjectURL(file);
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('デコード失敗')); i.src = url; });
+    return { w: img.naturalWidth, h: img.naturalHeight, bmp: img, via: 'Image', err: String(e) };
+  }
+}
+
+// 原寸のまま JPEG に変換できるか（HEIC 変換・canvas の上限の確認）
+async function toJpeg(src, w, h) {
+  try {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    c.getContext('2d').drawImage(src, 0, 0, w, h);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+    if (!blob) return { ok: false, why: 'toBlob が null（canvas の上限の可能性）' };
+    return { ok: true, bytes: blob.size };
+  } catch (e) { return { ok: false, why: String(e) }; }
+}
+
+async function handle(files, source) {
+  for (const f of files) {
+    const r = { source, name: f.name, type: f.type || '(空)', bytes: f.size };
+    try {
+      const d = await decode(f);
+      r.width = d.w; r.height = d.h; r.decodeVia = d.via;
+      r.mp = +(d.w * d.h / 1e6).toFixed(2);
+      r.pass = r.mp >= MP_REQUIRED;
+      const j = await toJpeg(d.bmp, d.w, d.h);
+      r.jpegFullSize = j.ok ? `OK ${(j.bytes / 1024 / 1024).toFixed(2)}MB` : `NG ${j.why}`;
+    } catch (e) { r.error = String(e); }
+    results.push(r);
+    render(r);
+  }
+  document.getElementById('log').textContent = JSON.stringify({ env, results }, null, 1);
+}
+
+function render(r) {
+  const div = document.createElement('div');
+  div.className = 'card';
+  div.innerHTML = r.error ? `<b>${r.source}</b> ${r.name}<br><span class="ng">${r.error}</span>` : `
+    <b>${r.source}</b>（${r.type}・${(r.bytes / 1024 / 1024).toFixed(2)}MB）<br>
+    ${r.width} × ${r.height} ＝ <b>${(r.mp * 100).toFixed(0)} 万画素</b><br>
+    387 万画素以上: <span class="${r.pass ? 'ok' : 'ng'}">${r.pass ? '満たす' : '満たさない'}</span><br>
+    原寸のまま JPEG 変換: ${r.jpegFullSize}`;
+  document.getElementById('out').prepend(div);
+}
+
+document.getElementById('cam').onchange = e => handle([...e.target.files], 'カメラ');
+document.getElementById('lib').onchange = e => handle([...e.target.files], 'アルバム');
+document.getElementById('copy').onclick = async () => {
+  const text = JSON.stringify({ env, results }, null, 1);
+  try { await navigator.clipboard.writeText(text); alert('コピーしました'); }
+  catch { prompt('コピーしてください', text); }
+};
+document.getElementById('log').textContent = JSON.stringify({ env }, null, 1);
+</script>
+</body>
+</html>

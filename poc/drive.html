@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>検証: Google ドライブ接続</title>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 0; padding: 16px; background: #f5f6f8; color: #222; max-width: 640px; margin: auto; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 20px 0 8px; }
+  p { font-size: 13px; color: #555; margin: 4px 0 10px; }
+  input { width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid #ccc; border-radius: 8px; font-size: 14px; margin-bottom: 8px; }
+  button { width: 100%; padding: 12px; border-radius: 10px; border: none; background: #1a73e8; color: #fff; font-size: 15px; margin-bottom: 8px; }
+  button.sub { background: #fff; color: #1a73e8; border: 2px solid #1a73e8; }
+  button.dark { background: #333; }
+  button:disabled { opacity: .4; }
+  .warn { background: #fff3cd; border-radius: 10px; padding: 12px; font-size: 13px; margin-bottom: 12px; }
+  .warn a { display: block; margin-top: 8px; font-weight: bold; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #fff; border-radius: 10px; padding: 12px; font-size: 11px; max-height: 50vh; overflow: auto; }
+  .ok { color: #0a7d3b; } .ng { color: #c62828; }
+</style>
+</head>
+<body>
+<h1>検証① ② Google ドライブ接続</h1>
+<p>drive.file（このアプリが作ったファイル・選んだフォルダだけ）の権限で、マイドライブと共有ドライブのフォルダに書き込めるかを確かめます。</p>
+
+<div id="inLine" class="warn" hidden>
+  LINE の中では Google のログインができません（Google の制限）。外部ブラウザで開き直します。
+  <a id="openExt" href="#">▶ Safari／Chrome で開く</a>
+</div>
+
+<h2>0. 設定（Revo Rise の検証用 Google Cloud プロジェクトの値）</h2>
+<input id="cid" placeholder="OAuth クライアント ID（…apps.googleusercontent.com）">
+<input id="key" placeholder="API キー（Picker 用）">
+<input id="app" placeholder="プロジェクト番号（数字）">
+<button class="sub" id="save">保存</button>
+
+<h2>1. Google と接続</h2>
+<button id="auth">Google と接続（drive.file）</button>
+
+<h2>2. 保存先を選ぶ</h2>
+<button id="mydrive" disabled>マイドライブに作る</button>
+<button id="pick" disabled>フォルダを選ぶ（共有ドライブも可）</button>
+
+<h2>3. 書き込みテスト</h2>
+<button id="write" disabled>フォルダ・表・PDF を作る</button>
+<button class="sub" id="rewrite" disabled>前回の保存先に再度書き込む（再読み込み・再接続後に）</button>
+
+<h2>4. LINE に戻る</h2>
+<button class="sub" id="back">LINE（ミニアプリ）に戻る</button>
+
+<h2>結果</h2>
+<button class="dark" id="copy">結果をコピー</button>
+<pre id="log"></pre>
+
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="https://apis.google.com/js/api.js"></script>
+<script>
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const MINIAPP_URL = 'https://miniapp.line.me/2013136410-tEH5Uphd'; // 開発用
+const $ = id => document.getElementById(id);
+const store = { get: k => localStorage.getItem('poc.' + k) || '', set: (k, v) => localStorage.setItem('poc.' + k, v) };
+const logs = [];
+let token = null;
+
+function log(msg, ok) {
+  const line = `${new Date().toLocaleTimeString()} ${ok === false ? '✗' : ok ? '✓' : '・'} ${msg}`;
+  logs.push(line);
+  $('log').textContent = logs.join('\n');
+}
+
+// ---- LINE のアプリ内ブラウザの検出と外部ブラウザでの開き直し ----
+if (/Line\//i.test(navigator.userAgent)) {
+  $('inLine').hidden = false;
+  const u = new URL(location.href);
+  u.searchParams.set('openExternalBrowser', '1');
+  $('openExt').href = u.toString();
+}
+log('UA: ' + navigator.userAgent);
+
+// ---- 設定 ----
+for (const k of ['cid', 'key', 'app']) $(k).value = store.get(k);
+$('save').onclick = () => { for (const k of ['cid', 'key', 'app']) store.set(k, $(k).value.trim()); log('設定を保存', true); };
+
+// ---- 1. 接続 ----
+$('auth').onclick = () => {
+  const cid = store.get('cid');
+  if (!cid) return log('クライアント ID を入れて保存してください', false);
+  const client = google.accounts.oauth2.initTokenClient({
+    client_id: cid, scope: SCOPE,
+    callback: r => {
+      if (r.error) return log('接続エラー: ' + r.error, false);
+      token = r.access_token;
+      log('接続 OK（scope: ' + r.scope + '）', true);
+      $('mydrive').disabled = $('pick').disabled = false;
+      $('rewrite').disabled = !store.get('parent');
+    },
+  });
+  client.requestAccessToken();
+};
+
+// ---- Drive / Sheets API ----
+async function api(method, url, body, headers = {}) {
+  const res = await fetch(url, { method, headers: { Authorization: 'Bearer ' + token, ...headers }, body });
+  const text = await res.text();
+  let json; try { json = JSON.parse(text); } catch { json = text; }
+  if (!res.ok) throw new Error(`${res.status} ${typeof json === 'object' ? JSON.stringify(json.error || json) : json}`);
+  return json;
+}
+const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+const Q = 'supportsAllDrives=true&fields=id,name,driveId,parents,webViewLink,capabilities(canAddChildren)';
+
+async function createFolder(name, parent) {
+  return api('POST', `${DRIVE}?${Q}`, JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: parent ? [parent] : undefined }), { 'Content-Type': 'application/json' });
+}
+
+function tinyPdf(text) {
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    null,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  const stream = `BT /F1 18 Tf 50 780 Td (${text}) Tj ET`;
+  objs[3] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+  let pdf = '%PDF-1.4\n'; const offs = [];
+  objs.forEach((o, i) => { offs.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const x = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('');
+  pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF`;
+  return new Blob([pdf], { type: 'application/pdf' });
+}
+
+async function uploadPdf(name, parent) {
+  const b = 'poc' + Date.now();
+  const meta = JSON.stringify({ name, parents: [parent] });
+  const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: application/pdf\r\n\r\n`, tinyPdf('Receipt PoC ' + new Date().toISOString()), `\r\n--${b}--`]);
+  return api('POST', `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&${Q}`, body, { 'Content-Type': `multipart/related; boundary=${b}` });
+}
+
+// ---- 2. 保存先 ----
+$('mydrive').onclick = async () => {
+  try {
+    const f = await createFolder('領収書LINE_PoC');
+    store.set('parent', f.id); log(`マイドライブにフォルダ作成: ${f.name} ${f.webViewLink}`, true);
+    $('write').disabled = false;
+  } catch (e) { log('マイドライブ作成失敗: ' + e.message, false); }
+};
+
+$('pick').onclick = () => {
+  gapi.load('picker', () => {
+    const folders = new google.picker.DocsView(google.picker.ViewId.FOLDERS)
+      .setIncludeFolders(true).setSelectFolderEnabled(true).setMimeTypes('application/vnd.google-apps.folder');
+    const shared = new google.picker.DocsView(google.picker.ViewId.FOLDERS)
+      .setIncludeFolders(true).setSelectFolderEnabled(true).setEnableDrives(true).setMimeTypes('application/vnd.google-apps.folder');
+    new google.picker.PickerBuilder()
+      .addView(folders).addView(shared)
+      .enableFeature(google.picker.Feature.SUPPORT_DRIVES)
+      .setOAuthToken(token).setDeveloperKey(store.get('key')).setAppId(store.get('app'))
+      .setTitle('保存先のフォルダを選んでください')
+      .setCallback(async d => {
+        if (d.action !== google.picker.Action.PICKED) return;
+        const doc = d.docs[0];
+        log(`選択: ${doc.name}（id ${doc.id}${doc.driveId ? '・共有ドライブ ' + doc.driveId : ''}）`, true);
+        try {
+          const meta = await api('GET', `${DRIVE}/${doc.id}?${Q}`);
+          log('選んだフォルダを読める: ' + JSON.stringify(meta), true);
+        } catch (e) { log('選んだフォルダを読めない: ' + e.message, false); }
+        store.set('parent', doc.id);
+        $('write').disabled = false;
+      })
+      .build().setVisible(true);
+  });
+};
+
+// ---- 3. 書き込み ----
+async function writeTest(parent) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  try {
+    const root = await createFolder('PoC_' + stamp, parent);
+    log(`フォルダ作成: ${root.name} ${root.webViewLink}`, true);
+    let cur = root.id;
+    for (const n of ['2026年', '2026-12', 'テスト太郎']) cur = (await createFolder(n, cur)).id;
+    log('階層フォルダ作成: 2026年/2026-12/テスト太郎', true);
+
+    const pdf = await uploadPdf(`20261212_テスト太郎_PoC_消耗品費_1000円_R2026-0001.pdf`, cur);
+    log(`PDF 作成: ${pdf.webViewLink}`, true);
+
+    const sheet = await api('POST', `${DRIVE}?${Q}`, JSON.stringify({ name: '経費管理表 PoC', mimeType: 'application/vnd.google-apps.spreadsheet', parents: [root.id] }), { 'Content-Type': 'application/json' });
+    log(`表作成: ${sheet.webViewLink}`, true);
+    await api('PUT', `https://sheets.googleapis.com/v4/spreadsheets/${sheet.id}/values/A1:D2?valueInputOption=USER_ENTERED`,
+      JSON.stringify({ values: [['受付番号', '利用日', '税込金額', '領収書'], ['R2026-0001', '2026/12/12', 1000, `=HYPERLINK("${pdf.webViewLink}","📄 開く")`]] }),
+      { 'Content-Type': 'application/json' });
+    log('表に書き込み（Sheets API）OK', true);
+    store.set('sheet', sheet.id);
+    log('=== 書き込みテスト完了 ===', true);
+  } catch (e) { log('書き込み失敗: ' + e.message, false); }
+}
+$('write').onclick = () => writeTest(store.get('parent'));
+$('rewrite').onclick = async () => {
+  log('前回の保存先に再書き込み（別の接続でも drive.file の許可が残るか）');
+  await writeTest(store.get('parent'));
+  if (store.get('sheet')) {
+    try {
+      await api('POST', `https://sheets.googleapis.com/v4/spreadsheets/${store.get('sheet')}/values/A:D:append?valueInputOption=USER_ENTERED`,
+        JSON.stringify({ values: [['R2026-0002', '2026/12/12', 2000, '再接続後']] }), { 'Content-Type': 'application/json' });
+      log('前回の表に追記 OK', true);
+    } catch (e) { log('前回の表に追記失敗: ' + e.message, false); }
+  }
+};
+
+// ---- 4. LINE に戻る ----
+$('back').onclick = () => { log('LINE に戻る: ' + MINIAPP_URL); location.href = MINIAPP_URL; };
+
+$('copy').onclick = async () => {
+  const text = logs.join('\n');
+  try { await navigator.clipboard.writeText(text); alert('コピーしました'); } catch { prompt('コピーしてください', text); }
+};
+</script>
+</body>
+</html>
